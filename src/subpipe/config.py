@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
+from typing import ClassVar, Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -137,7 +137,8 @@ class TargetConfig(BaseModel):
     Konuşan kafa için doğru varsayılan kırpmak; kadrajın kenarı önemliyse `pad`.
     """
 
-    mode: Literal["none", "crop", "pad"] = "none"
+    # auto: kaynağın en/boyuna göre crop ya da pad seç (bkz. resolve)
+    mode: Literal["none", "crop", "pad", "auto"] = "none"
     width: int = 1080
     height: int = 1920
     # Bit hızı: telefon kaydı 17 Mbps olabiliyor ve 33 sn'lik klip 70MB'a
@@ -146,6 +147,20 @@ class TargetConfig(BaseModel):
     video_bitrate: str = "8M"
     maxrate: str = "10M"
     bufsize: str = "16M"
+
+    # Kırpma kaynak genişliğinin en az bu kadarını koruyorsa crop, yoksa pad.
+    # 3:4 telefon kaydı 9:16'ya kırpılınca %75'i kalıyor (konuşan kafa için iyi);
+    # 16:9 yatay kayıtta %32 kalıyor ve kenardaki insanlar ikiye bölünüyor.
+    AUTO_MIN_KEEP: ClassVar[float] = 0.6
+
+    def resolve(self, src_w: int, src_h: int) -> "TargetConfig":
+        """`auto` modunu kaynağa göre somut bir moda çevir; diğerleri aynen döner."""
+        if self.mode != "auto":
+            return self
+        if src_w <= 0 or src_h <= 0:
+            return self.model_copy(update={"mode": "pad"})
+        keep = (self.width / self.height) / (src_w / src_h)
+        return self.model_copy(update={"mode": "crop" if keep >= self.AUTO_MIN_KEEP else "pad"})
 
     def dims(self, src_w: int, src_h: int) -> tuple[int, int]:
         """Çıktının gerçek en/boyu. `none` modunda kaynağınki."""

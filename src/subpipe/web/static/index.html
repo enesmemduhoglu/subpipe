@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>subpipe · altyazı</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23161a1f'/%3E%3Crect x='7' y='17' width='18' height='3' rx='1.5' fill='%23fff'/%3E%3Crect x='10' y='22' width='12' height='2.5' rx='1.25' fill='%23f2c86b'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="top">
+    <a href="#" class="brand"><span class="logo" aria-hidden="true"></span>subpipe</a>
+    <span id="who" class="who"></span>
+  </header>
+
+  <main>
+    <!-- Liste görünümü -->
+    <section id="home">
+      <form id="upload" class="card">
+        <h1>Videoya altyazı ekle</h1>
+        <p class="lead">İngilizce videoyu yükle; Türkçe ve İngilizce altyazı yanmış dikey MP4 olarak geri al.</p>
+
+        <label class="drop" id="drop">
+          <input type="file" id="file" accept=".mp4,.mov,.m4v,.mkv,.webm,video/*" required>
+          <span class="drop-main" id="drop-label">Video seç ya da buraya sürükle</span>
+          <span class="drop-sub" id="drop-sub">mp4, mov, mkv, webm</span>
+        </label>
+
+        <label class="field">
+          <span>Videoda geçen isimler <em>(isteğe bağlı)</em></span>
+          <input type="text" id="names" maxlength="500" placeholder="ör. Fatih Efe, Furkan, Global Schools">
+          <small>Konuşma tanıma bu isimleri doğru yazmaya çalışır. Yine de yanlış çıkarsa kontrol ekranında düzeltirsin.</small>
+        </label>
+
+        <label class="check">
+          <input type="checkbox" id="skip">
+          <span>Kontrol etmeden direkt videoyu oluştur</span>
+        </label>
+
+        <div class="actions">
+          <button type="submit" id="go" class="primary">Yükle ve başlat</button>
+        </div>
+        <div id="progress" class="progress" hidden>
+          <div class="bar"><div class="fill" id="fill"></div></div>
+          <div class="progress-text" id="ptext"></div>
+        </div>
+        <p id="form-error" class="error" hidden></p>
+      </form>
+
+      <section class="card">
+        <h2>İşlerin</h2>
+        <ul id="jobs" class="jobs"><li class="muted">Yükleniyor…</li></ul>
+      </section>
+    </section>
+
+    <!-- İş detayı -->
+    <section id="detail" hidden>
+      <a href="#" class="back">← Tüm işler</a>
+      <div class="card">
+        <div class="detail-head">
+          <div>
+            <h1 id="d-name"></h1>
+            <p class="muted" id="d-meta"></p>
+          </div>
+          <span id="d-status" class="badge"></span>
+        </div>
+
+        <div id="d-running" class="running" hidden>
+          <div class="spinner" aria-hidden="true"></div>
+          <div>
+            <strong id="d-stage"></strong>
+            <p class="muted" id="d-hint"></p>
+          </div>
+        </div>
+
+        <div id="d-error" class="error-box" hidden>
+          <strong>İş tamamlanamadı</strong>
+          <p id="d-error-text"></p>
+          <button id="d-retry" class="secondary" hidden>Yeniden dene</button>
+        </div>
+
+        <div id="d-done" class="done" hidden>
+          <a id="dl-mp4" class="primary button" download>Videoyu indir (MP4)</a>
+          <a id="dl-tr" class="secondary button" download>TR altyazı (.srt)</a>
+          <a id="dl-en" class="secondary button" download>EN altyazı (.srt)</a>
+        </div>
+
+        <details id="d-log" class="log">
+          <summary>Ayrıntılı kayıt</summary>
+          <pre id="d-log-text"></pre>
+        </details>
+      </div>
+
+      <div id="review" class="card" hidden>
+        <div class="review-head">
+          <div>
+            <h2 id="r-title">Altyazıları kontrol et</h2>
+            <p class="muted" id="r-hint">İngilizce ve Türkçe satırları oku, yanlışları düzelt. Satır bölmeyi program yapar, düz yazman yeterli.</p>
+          </div>
+          <p id="r-summary" class="summary"></p>
+        </div>
+        <div class="table-wrap">
+          <table class="cues">
+            <thead><tr><th class="c-n">#</th><th class="c-t">Zaman</th><th>İngilizce</th><th>Türkçe</th></tr></thead>
+            <tbody id="cues"></tbody>
+          </table>
+        </div>
+        <div class="actions sticky">
+          <span id="r-dirty" class="muted"></span>
+          <button id="r-save" class="secondary">Kaydet</button>
+          <button id="r-render" class="primary">Videoyu oluştur</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

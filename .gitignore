@@ -10,3 +10,4 @@ assets/fonts/*
 build/
 dist/
 config.local.yaml
+jobs/
