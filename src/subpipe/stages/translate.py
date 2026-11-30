@@ -19,7 +19,7 @@ import re
 
 from ..config import Config
 from ..models import BilingualCue, Cue, Sentence
-from .segment import split_lines
+from .segment import split_lines, splits_name
 
 SCHEMA = {
     "type": "object",
@@ -192,6 +192,8 @@ def _tr_break_score(
     if prev_w.lower().strip(".,;:!?\"'’”") in _TR_NO_BREAK_AFTER:
         score -= 50
     if k < len(words) and words[k].lower().strip(".,;:!?\"'’”") in _TR_NO_BREAK_BEFORE:
+        score -= 50
+    if k < len(words) and splits_name(prev_w, words[k]):
         score -= 50
 
     # Öksüz parça: tek kelimelik cue hem kötü görünür hem bilgi taşımaz

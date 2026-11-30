@@ -48,7 +48,31 @@ NO_BREAK_AFTER = {
     # Özne zamirleri: fiilinden ayırmak "Hello, today we | are with..." gibi
     # kötü bölmeler üretiyor
     "i", "we", "you", "he", "she", "it", "they", "there", "who",
+    # Unvan kısaltmaları isimden ayrılmaz ("Mr. | Fatih Efe")
+    "mr", "mrs", "ms", "dr", "prof",
 }
+
+# Whisper konuşmacı değişiminde noktayı sık sık atlıyor ("...Mr. Fatih Efe You
+# are welcome See ya"). Duraklama + büyük harfle başlayan kelime bunun izi.
+# Bu süre sentence_pause'tan kısa: konuşmacı değişimi 0.3 sn civarı kalabiliyor.
+CAPITAL_BREAK_PAUSE = 0.3
+# Büyük harfle başlasa da cümle başı sayılmayanlar
+_ALWAYS_CAPITAL = {"i", "i'm", "i'll", "i've", "i'd"}
+
+
+def _capital_restart(w: Word, nxt: Word) -> bool:
+    """Noktalama yok ama sonraki kelime yeni bir cümle başlatıyor gibi mi?"""
+    token = w.word.strip()
+    first = nxt.word.strip()
+    if not first[:1].isupper() or first.lower() in _ALWAYS_CAPITAL:
+        return False
+    if nxt.start - w.end < CAPITAL_BREAK_PAUSE:
+        return False
+    # Virgülle biten kelimeden sonra gelen büyük harf çoğunlukla hitap/isim
+    # ("information, Mr.") ve edat/artikel sonrası özel isim ("with London")
+    if SOFT_PUNCT.search(token):
+        return False
+    return token.lower().strip(".,!?;:\"'") not in NO_BREAK_AFTER
 
 # Bu kelimelerden ÖNCE bölmek iyi — yeni bir öbek başlatırlar
 BREAK_BEFORE = {
@@ -75,7 +99,9 @@ def group_sentences(words: list[Word], pause: float) -> list[Sentence]:
     cur: list[Word] = []
     for i, w in enumerate(words):
         cur.append(w)
-        ends = is_sentence_end(w.word)
+        ends = is_sentence_end(w.word) or (
+            i + 1 < len(words) and _capital_restart(w, words[i + 1])
+        )
         gap = words[i + 1].start - w.end if i + 1 < len(words) else float("inf")
         if ends or gap > pause:
             sentences.append(_mk_sentence(len(sentences), cur))
@@ -167,6 +193,8 @@ def split_lines(text: str, max_chars: int, max_lines: int) -> list[str]:
                 score -= 4
             if words[k - 1].lower().strip(".,!?;:") in NO_BREAK_AFTER:
                 score += 10
+            if splits_name(words[k - 1], words[k]):
+                score += 10
             if best is None or score < best[0]:
                 best = (score, [l1, l2])
         if best:
@@ -223,31 +251,50 @@ def _fits(words: list[Word], c: CueConfig, max_cps: float) -> bool:
     return True
 
 
-def _choose_break(
-    words: list[Word], start: int, hard_end: int, c: CueConfig, max_cps: float
-) -> int:
-    """[start, hard_end) aralığında en iyi bölme noktasını seç.
+def splits_name(prev: str, nxt: str) -> bool:
+    """prev | nxt arasından bölmek bir özel ismi ikiye ayırır mı?
 
-    hard_end kapasite/süre sınırı. Oradan geriye doğru bakıp dilbilgisel olarak
-    daha temiz bir nokta varsa oraya çekiyoruz.
+    Cümle ortasında art arda iki büyük harfli kelime neredeyse her zaman bir
+    isim ("Fatih | Efe"). Dilden bağımsız; TR dağıtımı da kullanıyor.
+    """
+    prev, nxt = prev.strip(), nxt.strip()
+    return (
+        prev[:1].isupper() and nxt[:1].isupper() and prev.lower() != "i"
+        and not SOFT_PUNCT.search(prev) and not is_sentence_end(prev)
+    )
+
+
+def _choose_break(
+    words: list[Word], start: int, soft_end: int, c: CueConfig, max_cps: float,
+    hard_end: int | None = None,
+) -> int:
+    """[start, hard_end] aralığında en iyi bölme noktasını seç.
+
+    soft_end okuma hızının (CPS) durdurduğu yer, hard_end satır/süre
+    kapasitesinin sınırı. soft_end'den geriye doğru bakılıyor, ama kapasite
+    izin veriyorsa İLERİYE de: CPS sınırı yumuşak, onu aşan aday puan cezası
+    alıyor ama dilbilgisel olarak çok daha temizse yine de seçilebiliyor.
+    Aksi halde CPS durması "Thank you for the | information" gibi artikel
+    sonrası bölmelere kilitleniyordu.
 
     Dilbilgisi tek ölçüt değil: virgülden bölmek her zaman doğru gelir ama
     "For example," gibi 0.4 sn'lik bir cue üretiyorsa okunmuyor. Bu yüzden
     süre ve okuma hızı da puanlamaya giriyor.
     """
+    hard_end = max(soft_end, hard_end if hard_end is not None else soft_end)
     if hard_end - start <= 1:
         return hard_end
 
-    lookback = max(1, int((hard_end - start) * 0.4))
-    best_k, best_score = hard_end, float("-inf")
+    lookback = max(1, int((soft_end - start) * 0.4))
+    best_k, best_score = soft_end, float("-inf")
 
-    for k in range(hard_end, max(start + 1, hard_end - lookback) - 1, -1):
+    for k in range(hard_end, max(start + 1, soft_end - lookback) - 1, -1):
         prev = words[k - 1].word.lower().strip(".,!?;:\"'")
         score = 0.0
         if SOFT_PUNCT.search(words[k - 1].word.strip()):
             score += 100
-        if is_sentence_end(words[k - 1].word):
-            score += 120
+        if is_sentence_end(words[k - 1].word) or k == len(words):
+            score += 120  # cümle sonu, noktalaması olmasa da en temiz bölme
         if k < len(words):
             gap = words[k].start - words[k - 1].end
             if gap > 0.30:
@@ -256,6 +303,8 @@ def _choose_break(
                 score += 25
             if words[k].word.lower().strip(".,!?") in BREAK_BEFORE:
                 score += 40
+            if splits_name(words[k - 1].word, words[k].word):
+                score -= 60
         if prev in NO_BREAK_AFTER:
             score -= 80
 
@@ -281,11 +330,14 @@ def sentence_to_cues(s: Sentence, c: CueConfig, max_cps: float) -> list[Cue]:
         j = i
         while j < n and _fits(words[i : j + 1], c, max_cps):
             j += 1
-        hard_end = max(j, i + 1)  # en az bir kelime ilerle
+        soft_end = max(j, i + 1)  # en az bir kelime ilerle
+        h = soft_end
+        while h < n and _fits(words[i : h + 1], c, float("inf")):
+            h += 1
         k = (
-            _choose_break(words, i, hard_end, c, max_cps)
-            if hard_end < n
-            else hard_end
+            _choose_break(words, i, soft_end, c, max_cps, hard_end=h)
+            if soft_end < n
+            else soft_end
         )
         chunk = words[i:k]
         cues.append(
