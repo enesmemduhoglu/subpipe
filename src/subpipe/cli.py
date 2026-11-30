@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import typer
 from dotenv import find_dotenv, load_dotenv
@@ -55,12 +55,19 @@ STAGE_VERSION = {
 }
 
 
-def _echo(stage: str, msg: str) -> None:
-    typer.echo(f"[{stage}] {msg}")
+# (aşama, mesaj, seviye) — seviye: info | skip | warn | ok
+LogFn = Callable[[str, str, str], None]
+
+_COLORS = {"skip": typer.colors.BRIGHT_BLACK, "warn": typer.colors.YELLOW,
+           "ok": typer.colors.GREEN}
 
 
-def _skip(stage: str) -> None:
-    typer.secho(f"[{stage}] cache'ten alındı (atlandı)", fg=typer.colors.BRIGHT_BLACK)
+def console_log(stage: str, msg: str, level: str = "info") -> None:
+    text = f"[{stage}] {msg}" if stage else msg
+    if level in _COLORS:
+        typer.secho(text, fg=_COLORS[level])
+    else:
+        typer.echo(text)
 
 
 def run_pipeline(
@@ -69,14 +76,28 @@ def run_pipeline(
     upto: str = "render",
     force: Optional[str] = None,
     preview: bool = False,
+    out_dir: Path = Path("out"),
+    log: LogFn = console_log,
+    stem: Optional[str] = None,
 ) -> None:
+    """Pipeline'ı `upto` aşamasına kadar çalıştır.
+
+    `out_dir`/`stem`/`log` web arayüzü için: her iş kendi klasörüne yazar,
+    ilerlemeyi kendi log'una toplar. CLI varsayılanları eski davranışın aynısı.
+    """
     if not video.exists():
         raise typer.BadParameter(f"Video bulunamadı: {video}")
 
     wd = workdir(video)
     stop = ORDER.index(upto)
     force_from = ORDER.index(force) if force else len(ORDER)
-    stem = video.stem
+    stem = stem or video.stem
+
+    def _echo(stage: str, msg: str) -> None:
+        log(stage, msg, "info")
+
+    def _skip(stage: str) -> None:
+        log(stage, "cache'ten alındı (atlandı)", "skip")
 
     def stale(name: str) -> bool:
         return ORDER.index(name) >= force_from
@@ -95,6 +116,7 @@ def run_pipeline(
         st_audio.commit(fp_audio)
         st_meta.write_json(meta, fp_audio)
         _echo("audio", f"{meta.width}x{meta.height} @ {meta.fps}fps, {meta.duration:.1f}s")
+    cfg = resolve_target(cfg, meta)
     if stop == 0:
         return
 
@@ -148,26 +170,67 @@ def run_pipeline(
     fp_cap = fp_of(STAGE_VERSION["caption"], fp_tx, cfg.caption.model_dump(),
                    cfg.translate.video_context)
     if not cfg.caption.enabled:
-        typer.secho("[caption] kapalı (caption.enabled: false)", fg=typer.colors.BRIGHT_BLACK)
+        log("caption", "kapalı (caption.enabled: false)", "skip")
     elif st_cap.is_fresh(fp_cap) and not stale("caption"):
         _skip("caption")
         cap = CaptionDoc.model_validate(st_cap.read_json())
-        _write_caption(cap, stem)
+        _write_caption(cap, stem, out_dir)
     else:
         _echo("caption", f"{cfg.caption.model} ile post metni")
         try:
             cap = caption_mod.generate(bi, cfg)
             st_cap.write_json(cap, fp_cap)
-            path = _write_caption(cap, stem)
+            path = _write_caption(cap, stem, out_dir)
             _echo("caption", f"{len(cap.hashtags)} etiket -> {path}")
         except Exception as exc:
             # Caption yan çıktı; video teslimatını bloklamasın
-            typer.secho(f"  uyarı: caption üretilemedi ({exc}). Video render'ı devam ediyor.",
-                        fg=typer.colors.YELLOW)
+            log("caption", f"uyarı: caption üretilemedi ({exc}). Video render'ı devam ediyor.",
+                "warn")
     if stop == 4:
         return
 
-    # ---- 6. ass ---------------------------------------------------------
+    # ---- 6-7. ass + QA + render -----------------------------------------
+    st_ass = Stage(wd, "subs", "ass")
+    fp_ass = fp_of(STAGE_VERSION["ass"], fp_tx, cfg.style.model_dump(), cfg.primary_language,
+                   cfg.render.target.model_dump(), *cfg.render.target.dims(meta.width, meta.height))
+    fresh = st_ass.is_fresh(fp_ass) and not stale("ass")
+    burn(video, bi, seg.dropped, meta, cfg, st_ass.out, out_dir, stem, log,
+         render=stop >= 6, preview=preview, write_ass=not fresh, qa_path=wd / "qa.md")
+    if not fresh:
+        st_ass.commit(fp_ass)
+
+
+def resolve_target(cfg: Config, meta: VideoMeta) -> Config:
+    """`render.target.mode: auto`'yu kaynağın boyutuna göre crop/pad'e çevir."""
+    target = cfg.render.target.resolve(meta.width, meta.height)
+    if target is cfg.render.target:
+        return cfg
+    render = cfg.render.model_copy(update={"target": target})
+    return cfg.model_copy(update={"render": render})
+
+
+def burn(
+    video: Path,
+    cues: list[BilingualCue],
+    dropped: list,
+    meta: VideoMeta,
+    cfg: Config,
+    ass_path: Path,
+    out_dir: Path,
+    stem: str,
+    log: LogFn = console_log,
+    render: bool = True,
+    preview: bool = False,
+    write_ass: bool = True,
+    qa_path: Optional[Path] = None,
+) -> list[str]:
+    """ASS + SRT/VTT yaz, QA'yı çalıştır, istenirse videoya yak.
+
+    Web arayüzü elle düzenlenmiş cue'larla doğrudan bunu çağırıyor; bu yüzden
+    cache'ten bağımsız. `ass_path`'in klasörü render'ın çalışma dizini olur
+    (fontlar oraya kopyalanır). QA ihlallerini döndürür.
+    """
+    cfg = resolve_target(cfg, meta)
     # ASS kaynağın DEĞİL çıktının boyutlarına göre üretilir: render zinciri
     # kırpma/ölçekleme yapıyorsa (render.target) altyazı o kareye yanacak.
     # Kaynak boyutuyla üretilseydi punto ve kenar boşlukları yanlış ölçekte
@@ -175,37 +238,35 @@ def run_pipeline(
     hedef_w, hedef_h = cfg.render.target.dims(meta.width, meta.height)
     cikti_meta = meta.model_copy(update={"width": hedef_w, "height": hedef_h})
 
-    st_ass = Stage(wd, "subs", "ass")
-    fp_ass = fp_of(STAGE_VERSION["ass"], fp_tx, cfg.style.model_dump(), cfg.primary_language,
-                   cfg.render.target.model_dump(), hedef_w, hedef_h)
-    if st_ass.is_fresh(fp_ass) and not stale("ass"):
-        _skip("ass")
-    else:
-        _echo("ass", f"ASS + SRT/VTT (PlayRes {hedef_w}x{hedef_h})")
+    if write_ass:
+        log("ass", f"ASS + SRT/VTT (PlayRes {hedef_w}x{hedef_h}, {cfg.render.target.mode})", "info")
         for w in ass_mod.check_line_width(cikti_meta, cfg):
-            typer.secho(f"  uyarı: {w}", fg=typer.colors.YELLOW)
-        ass_mod.write_all(bi, cikti_meta, cfg, st_ass.out, Path("out"), stem)
-        st_ass.commit(fp_ass)
+            log("ass", f"uyarı: {w}", "warn")
+        ass_path.parent.mkdir(parents=True, exist_ok=True)
+        ass_mod.write_all(cues, cikti_meta, cfg, ass_path, out_dir, stem)
+    else:
+        log("ass", "cache'ten alındı (atlandı)", "skip")
 
     # QA her zaman çalışır — ucuz ve render'dan önce görülmeli
-    report = qa_mod.report(bi, seg.dropped, cfg)
-    (wd / "qa.md").write_text(report, encoding="utf-8")
-    issues = qa_mod.check(bi, seg.dropped, cfg)
-    color = typer.colors.YELLOW if issues else typer.colors.GREEN
-    typer.secho(f"[qa] {len(issues)} ihlal — rapor: {wd / 'qa.md'}", fg=color)
-    if stop == 5:
-        return
+    issues = qa_mod.check(cues, dropped, cfg)
+    if qa_path is not None:
+        qa_path.write_text(qa_mod.report(cues, dropped, cfg), encoding="utf-8")
+    where = f" — rapor: {qa_path}" if qa_path is not None else ""
+    log("qa", f"{len(issues)} ihlal{where}", "warn" if issues else "ok")
+    if not render:
+        return issues
 
-    # ---- 7. render ------------------------------------------------------
     suffix = "_preview" if preview else "_sub"
-    out_path = Path("out") / f"{stem}{suffix}.mp4"
-    _echo("render", f"{'önizleme (' + str(cfg.render.preview_seconds) + 's)' if preview else 'final'} -> {out_path}")
-    render_mod.render(video, st_ass.out, out_path, cfg, preview=preview)
-    typer.secho(f"[render] tamam: {out_path}", fg=typer.colors.GREEN)
+    out_path = out_dir / f"{stem}{suffix}.mp4"
+    mode = f"önizleme ({cfg.render.preview_seconds}s)" if preview else "final"
+    log("render", f"{mode} -> {out_path}", "info")
+    render_mod.render(video, ass_path, out_path, cfg, preview=preview)
+    log("render", f"tamam: {out_path}", "ok")
+    return issues
 
 
-def _write_caption(cap: CaptionDoc, stem: str) -> Path:
-    out = Path("out") / f"{stem}.caption.md"
+def _write_caption(cap: CaptionDoc, stem: str, out_dir: Path = Path("out")) -> Path:
+    out = out_dir / f"{stem}.caption.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(caption_mod.to_markdown(cap), encoding="utf-8", newline="\n")
     return out

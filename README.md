@@ -88,6 +88,82 @@ transkripsiyon ve çeviri cache'ten gelir. Cache'i yok saymak için `--force seg
 4. `render --preview` — telefonda kontrol et
 5. `render` — final
 
+## Web arayüzü (ekip için)
+
+Küçük bir ekip videosunu kendisi yükleyip altyazılı MP4'ü indirebilsin diye
+tek sayfalık bir arayüz var. Sunucu **bu bilgisayarda** çalışır, dışarıya
+**Cloudflare Tunnel** ile açılır, giriş kontrolünü **Cloudflare Access** yapar.
+
+```
+Tarayıcı → Cloudflare Access → Tunnel → 127.0.0.1:8765 → subpipe
+```
+
+Akış: video + videodaki isimler → yükleme → transkripsiyon ve çeviri →
+**kontrol tablosu** (EN/TR satırlar düzenlenebilir, QA uyarıları işaretli)
+→ "Videoyu oluştur" → MP4 / SRT indir. "Kontrol etmeden direkt oluştur"
+seçilirse tablo atlanır.
+
+### Çalıştırma
+
+```powershell
+.\.venv\Scripts\pip install -e .[web]
+.\scripts\serve.ps1
+```
+
+`http://127.0.0.1:8765` bu bilgisayardan girişsiz açılır.
+
+- **Yükleme:** Cloudflare Free planı tek istekte 100 MB kabul ediyor. Telefon
+  kaydı kolayca 500 MB+ olduğu için tarayıcı dosyayı 16 MB'lık parçalarla
+  gönderir. Bağlantı koparsa aynı dosyayı tekrar seçince kaldığı yerden devam
+  eder.
+- **Kuyruk:** İşler sırayla, tek tek işlenir. 4K encode CPU'yu dolduruyor.
+- **Cache:** Transkripsiyon ve çeviri cache'i CLI ile ortak (`work/`). Aynı
+  video ikinci kez yüklenirse API'ye yeniden gidilmez.
+- **İş başına ayar:** `config.local.yaml` temel alınır. Formdaki isimler
+  `transcribe.prompt`'a eklenir, `render.target.mode` her zaman `auto` olur,
+  `transcribe.replacements` **taşınmaz** (o kurallar eski videolara özel).
+
+### Cloudflare kurulumu
+
+1. **cloudflared:** `winget install --id Cloudflare.cloudflared -e`
+2. **Tunnel:** Zero Trust → Networks → Tunnels → *Create a tunnel* →
+   Cloudflared. Panelin verdiği `cloudflared.exe service install <token>`
+   komutunu **yönetici** PowerShell'de çalıştır. Tünel Windows servisi olarak
+   kurulur ve bilgisayar açılınca kendiliğinden başlar.
+3. **Public hostname:** Aynı tünelde `altyazi.<domain>` → Service
+   `HTTP` · `127.0.0.1:8765`.
+4. **Access:** Zero Trust → Access → Applications → *Add an application* →
+   Self-hosted → aynı hostname. Policy: *Allow* → Include → Emails → ekibin
+   adresleri. Giriş yöntemi olarak One-time PIN yeterli.
+5. **`.env`:** Uygulamanın *Overview* sekmesindeki **Application Audience
+   (AUD) Tag**'i ve takım alan adını ekle, sonra sunucuyu yeniden başlat:
+
+   ```
+   CF_ACCESS_TEAM_DOMAIN=<takim-adin>.cloudflareaccess.com
+   CF_ACCESS_AUD=<AUD tag>
+   ```
+
+> **5. adım zorunlu.** Tünelden gelen istekler (her zaman `Cf-Connecting-Ip`
+> taşır) bu iki değer yoksa **503** ile reddedilir. Böylece Access kurulmadan
+> açılan bir tünel API anahtarlarını herkese harcatamaz. E-posta, Access'in
+> imzalı JWT'sinden (`Cf-Access-Jwt-Assertion`) doğrulanarak okunur; çıplak
+> e-posta başlığına güvenilmez. Herkes yalnızca kendi işlerini görür.
+
+### Ayarlar (`.env`)
+
+| Değişken | Varsayılan | |
+|---|---|---|
+| `SUBPIPE_PORT` | `8765` | Sunucu yalnızca `127.0.0.1`'e bağlanır |
+| `SUBPIPE_JOBS_DIR` | `jobs` | İş klasörleri (video, cue'lar, çıktılar) |
+| `SUBPIPE_RETENTION_DAYS` | `7` | Bu kadar gün dokunulmayan iş silinir |
+| `SUBPIPE_MAX_UPLOAD_MB` | `2048` | Dosya boyutu sınırı |
+| `SUBPIPE_MAX_SECONDS` | `180` | Video süresi sınırı (API maliyeti için) |
+| `SUBPIPE_CHUNK_MB` | `16` | Yükleme parçası (100 MB'tan küçük kalmalı) |
+
+> **Bilgisayar uykuya geçerse site cevap vermez.** Ekip kullanırken güç
+> ayarlarında uykuyu kapat. **Maliyet:** her yeni video bir fal.ai (Whisper)
+> ve bir Claude çağrısı yapar; anahtarlar sunucuda durur, kullanıcı görmez.
+
 ---
 
 ## Nasıl çalışıyor
@@ -206,7 +282,7 @@ Tam ekran 9:16 ve öngörülebilir dosya boyutu için:
 ```yaml
 render:
   target:
-    mode: crop        # none | crop | pad
+    mode: auto        # none | crop | pad | auto
     width: 1080
     height: 1920
     video_bitrate: 8M
@@ -217,6 +293,9 @@ render:
   için doğru varsayılan.
 - `pad` — kaynağı hedefin içine sığdırır, kalanı siyahla doldurur. Kadrajın
   kenarı önemliyse.
+- `auto` — kaynağa göre seçer: kırpma genişliğin en az %60'ını koruyorsa
+  `crop` (3:4 telefon kaydı → %75), korumuyorsa `pad` (16:9 yatay ve kare
+  kayıt). Web arayüzü her zaman bunu kullanır.
 - `none` — hiçbir şey yapmaz (eski davranış, varsayılan).
 
 Ölçülen fark (33 sn, 1440x1920 kaynak): **70MB → 33MB**, çıktı 1080x1920.
